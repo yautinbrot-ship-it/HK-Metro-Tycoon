@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>全香港模擬建地鐵系統 · 自由規劃版</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800;900&family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --map-saturate: 0.85;
+            --map-brightness: 1.03;
+            --map-contrast: 1.02;
+            --map-invert: 0;
+            --map-hue: 0deg;
+        }
+        html, body, button, input, select {
+            font-family: 'Inter', 'Noto Sans TC', system-ui, -apple-system, sans-serif !important;
+            -webkit-font-smoothing: antialiased;
+            user-select: none;
+        }
+        #hk-map {
+            position: fixed;
+            inset: 0;
+            z-index: 0 !important;
+            isolation: isolate;
+        }
+        #hk-map .leaflet-tile-pane {
+            filter: invert(var(--map-invert)) hue-rotate(var(--map-hue)) saturate(var(--map-saturate)) brightness(var(--map-brightness)) contrast(var(--map-contrast));
+            transition: filter 0.2s ease;
+        }
+        #hk-map .leaflet-tile {
+            image-rendering: -webkit-optimize-contrast;
+        }
+        .leaflet-container { background: #9bbff4 !important; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        /* 車站圓點與簡潔站名 */
+        .metro-station-node {
+            background: #ffffff;
+            border: 3px solid #1e293b;
+            border-radius: 9999px;
+            box-shadow: 0 2px 5px rgba(15,23,42,0.35);
+            transition: transform 0.15s ease;
+        }
+        .metro-station-node:hover { transform: scale(1.3); }
+        .metro-station-gold {
+            background: linear-gradient(135deg, #fef08a, #f59e0b);
+            border: 3px solid #78350f;
+            border-radius: 9999px;
+            box-shadow: 0 0 10px rgba(245,158,11,0.8);
+        }
+        .station-clean-label {
+            background: rgba(255, 255, 255, 0.92);
+            color: #0f172a;
+            border: 1px solid rgba(148, 163, 184, 0.7);
+            border-radius: 5px;
+            padding: 1px 5px;
+            font-size: 10px;
+            font-weight: 800;
+            white-space: nowrap;
+            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
+            pointer-events: none;
+        }
+        /* 只在「買地模式」下顯示的清爽分區標籤 */
+        .district-price-tag {
+            background: rgba(255, 255, 255, 0.95);
+            color: #0f172a;
+            border: 1.5px solid #cbd5e1;
+            border-radius: 10px;
+            padding: 3px 8px;
+            font-size: 11px;
+            font-weight: 800;
+            white-space: nowrap;
+            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+    </style>
+</head>
+<body class="relative w-screen h-screen overflow-hidden bg-slate-100">
+
+    <!-- 全屏清爽香港地圖（無港鐵標誌、無雜亂遮擋） -->
+    <div id="hk-map" class="w-full h-full"></div>
+
+    <!-- 頂部右上角：輕巧半透明白底資產與 VIP 狀態膠囊（避開左上角預覽關閉掣） -->
+    <div id="top-hud-bar" class="fixed top-3 left-14 right-3 z-[1100] pointer-events-none flex items-start justify-between gap-2">
+        <!-- 左上角：仿照附圖風格嘅半透明白色圓角「自建鐵路線選擇盒」 -->
+        <div id="lines-capsule-box" class="pointer-events-auto bg-white/90 backdrop-blur-md border border-white/90 rounded-2xl px-2.5 py-2 shadow-lg max-w-[64vw] sm:max-w-xl flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <div id="custom-lines-list" class="flex items-center gap-1.5"></div>
+            <button id="open-new-line-btn" class="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-[11px] leading-tight shrink-0 flex flex-col items-center justify-center min-w-[64px] shadow cursor-pointer transition">
+                <span>＋ 新鐵路</span>
+                <span class="text-[9px] text-amber-300 font-bold">NEW LINE</span>
+            </button>
+        </div>
+
+        <!-- 右上角：精簡資金、鑽石與隱藏介面掣 -->
+        <div class="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
+            <div class="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl px-2.5 py-1.5 shadow-lg flex items-center gap-2 text-slate-900">
+                <div class="flex flex-col leading-tight">
+                    <div class="flex items-center gap-1">
+                        <span class="text-[10px] font-black text-emerald-600">HK$</span>
+                        <span id="hud-cash" class="text-xs sm:text-sm font-black font-mono">500.0M</span>
+                    </div>
+                    <span id="hud-income-rate" class="text-[9px] font-extrabold text-emerald-600">+0.0M/分 · 0客</span>
+                </div>
+
+                <div class="h-5 w-px bg-slate-200"></div>
+
+                <button id="top-gems-btn" class="px-2 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 flex items-center gap-1 cursor-pointer transition">
+                    <span class="text-[11px]">💎</span>
+                    <span id="hud-gems" class="text-xs font-black text-amber-700 font-mono">80</span>
+                </button>
+
+                <button id="top-vip-btn" class="px-2 py-1 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-300 text-slate-950 text-[10px] font-black shadow-sm cursor-pointer">
+                    👑 <span id="hud-vip-label">VIP 0</span>
+                </button>
+            </div>
+
+            <!-- 首區免費提示標籤（用完即自動消失） -->
+            <div id="free-zone-voucher-pill" class="hidden bg-emerald-600 text-white px-2.5 py-1 rounded-full text-[10px] font-extrabold shadow-md">
+                🎟️ 擁有「首個分區免費解鎖權」· 點地圖任選起點區！
+            </div>
+        </div>
+    </div>
+
+    <!-- 人流量三色圖例（只在開啟人流分析時浮現） -->
+    <div id="heatmap-legend" class="hidden fixed top-24 left-3 z-[1100] pointer-events-none bg-white/95 backdrop-blur-md border border-slate-200 text-slate-800 rounded-2xl p-2.5 shadow-lg text-[11px] flex flex-col gap-1">
+        <div class="font-black text-slate-900">📊 實際人流量熱力分析</div>
+        <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-yellow-400 border border-slate-400"></span><span><strong class="text-amber-600">黃色</strong>：人流量最高 (核心商業)</span></div>
+        <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-blue-500 border border-slate-400"></span><span><strong class="text-blue-600">藍色</strong>：人流量中等 (住宅新市鎮)</span></div>
+        <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-green-500 border border-slate-400"></span><span><strong class="text-emerald-600">綠色</strong>：人流量最少 (郊區離島)</span></div>
+    </div>
+
+    <!-- 當前施工微提示條（極輕巧膠囊，置於底部工具列上方） -->
+    <div id="active-build-chip" class="fixed bottom-[66px] left-1/2 -translate-x-1/2 z-[1100] pointer-events-auto bg-white/95 backdrop-blur-md border border-slate-200/90 text-slate-800 px-3 py-1.5 rounded-full shadow-lg text-[11px] font-bold flex items-center gap-2 max-w-[92vw]">
+        <span id="active-line-dot" class="w-3 h-3 rounded-full bg-slate-400 shrink-0"></span>
+        <span id="active-build-text" class="truncate">尚未有鐵路 · 請點擊「＋ 新鐵路」創立第一條線</span>
+        <button id="undo-last-station-btn" class="hidden px-2 py-0.5 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 text-[10px] font-extrabold shrink-0 cursor-pointer">
+            ↩ 拆尾站
+        </button>
+    </div>
+
+    <!-- 底部置中懸浮輕巧工具列（唔再霸佔全屏底邊，支援逐粒掣自由調色） -->
+    <div class="fixed bottom-3 left-1/2 -translate-x-1/2 z-[1100] pointer-events-auto max-w-[96vw]">
+        <div class="bg-white/92 backdrop-blur-md border border-slate-200/90 rounded-2xl p-1.5 shadow-xl flex items-center gap-1 overflow-x-auto no-scrollbar">
+            <button data-tab="NEW_LINE" class="nav-btn px-2.5 py-1.5 rounded-xl font-extrabold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer transition">
+                <span>➕</span><span>新鐵路</span>
+            </button>
+            <button data-tab="BUILD" class="nav-btn px-2.5 py-1.5 rounded-xl font-extrabold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer transition">
+                <span>🔨</span><span>起站</span>
+            </button>
+            <button data-tab="HEATMAP" class="nav-btn px-2.5 py-1.5 rounded-xl font-extrabold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer transition">
+                <span>📊</span><span>人流</span>
+            </button>
+            <button data-tab="ZONES" class="nav-btn px-2.5 py-1.5 rounded-xl font-extrabold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer transition">
+                <span>🔓</span><span>區域</span>
+            </button>
+            <button data-tab="TRAINS" class="nav-btn px-2.5 py-1.5 rounded-xl font-extrabold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer transition">
+                <span>🚄</span><span>票價/車隊</span>
+            </button>
+            <button data-tab="COLOR" class="nav-btn px-2.5 py-1.5 rounded-xl font-extrabold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer transition">
+                <span>🎨</span><span>調色</span>
+            </button>
+            <button data-tab="VIP" class="nav-btn px-2.5 py-1.5 rounded-xl font-extrabold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer transition">
+                <span>🛍️</span><span>商城</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- 彈窗 A：興建全新鐵路綫（自訂線名、代號、代表色、專屬票價） -->
+    <div id="new-line-modal" class="hidden fixed inset-0 z-[1300] pointer-events-auto bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="w-full max-w-md bg-white border border-slate-200 rounded-3xl p-5 shadow-2xl text-slate-900 flex flex-col gap-3.5">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                <div>
+                    <h3 class="text-base font-black text-slate-900">🚇 規劃興建新鐵路綫</h3>
+                    <p id="new-line-cost-label" class="text-[11px] font-bold text-emerald-600">🎉 首條自建鐵路免開線牌照費！</p>
+                </div>
+                <button id="close-new-line-modal" class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold cursor-pointer">✕</button>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2.5">
+                <div class="col-span-2">
+                    <label class="text-xs font-extrabold text-slate-700 block mb-1">鐵路綫名稱</label>
+                    <input id="nl-name-input" type="text" maxlength="8" placeholder="例：新界西綫 / 環島綫"
+                        class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 focus:border-slate-900 focus:outline-none text-sm font-bold text-slate-900">
+                </div>
+                <div>
+                    <label class="text-xs font-extrabold text-slate-700 block mb-1">英文簡碼</label>
+                    <input id="nl-code-input" type="text" maxlength="5" placeholder="NWL"
+                        class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 focus:border-slate-900 focus:outline-none text-sm font-black uppercase text-slate-900">
+                </div>
+            </div>
+
+            <!-- 靈感快選（可選用或完全自創） -->
+            <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-[11px] text-slate-400 font-semibold">快速靈感：</span>
+                <button type="button" data-n="荃灣快綫" data-c="TWL" data-col="#e2231a" class="nl-idea px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700 cursor-pointer">荃灣快綫</button>
+                <button type="button" data-n="北環綫" data-c="NOL" data-col="#ec4899" class="nl-idea px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700 cursor-pointer">北環綫</button>
+                <button type="button" data-n="東九龍綫" data-c="EKL" data-col="#00ab4e" class="nl-idea px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700 cursor-pointer">東九龍綫</button>
+                <button type="button" data-n="交椅洲綫" data-c="KYC" data-col="#0284c7" class="nl-idea px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700 cursor-pointer">交椅洲綫</button>
+                <button type="button" data-n="海濱環綫" data-c="HBL" data-col="#7d3f98" class="nl-idea px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700 cursor-pointer">海濱環綫</button>
+            </div>
+
+            <div>
+                <label class="text-xs font-extrabold text-slate-700 block mb-1.5">選擇路綫代表顏色</label>
+                <div class="flex flex-wrap items-center gap-2" id="nl-swatches"></div>
+            </div>
+
+            <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+                <div class="flex items-center justify-between text-xs mb-1">
+                    <span class="font-bold text-slate-700">🎫 自訂此鐵路基礎票價</span>
+                    <strong id="nl-fare-label" class="text-sm font-black text-emerald-700">HK$ 8.5</strong>
+                </div>
+                <input id="nl-fare-slider" type="range" min="4.0" max="28.0" step="0.5" value="8.5" class="w-full accent-slate-900 cursor-pointer">
+                <p class="text-[10px] text-slate-500 mt-1">票價越平越多人搭；定價過高會流失部分客源，通車後仍可隨時調整。</p>
+            </div>
+
+            <button id="create-line-confirm-btn" class="w-full py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black text-sm shadow-lg cursor-pointer transition">
+                ✓ 成立新鐵路並開始在地圖起站
+            </button>
+        </div>
+    </div>
+
+    <!-- 彈窗 B：點擊地圖選址起站（自動偵測附近地標命名＋計算人流造價） -->
+    <div id="station-modal" class="hidden fixed inset-0 z-[1300] pointer-events-auto bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="w-full max-w-md bg-white border border-slate-200 rounded-3xl p-5 shadow-2xl text-slate-900 flex flex-col gap-3">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                <div class="flex items-center gap-2">
+                    <span id="modal-line-badge" class="px-2.5 py-0.5 rounded-lg text-xs font-black text-white bg-red-600">新鐵路</span>
+                    <h3 class="text-sm sm:text-base font-black">選址興建車站</h3>
+                </div>
+                <button id="close-station-modal" class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold cursor-pointer">✕</button>
+            </div>
+
+            <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3 text-xs flex flex-col gap-1.5">
+                <div class="flex items-center justify-between">
+                    <span class="text-slate-500">所屬區域：<strong id="modal-zone-name" class="text-slate-900">荃灣區</strong></span>
+                    <span id="modal-footfall-tag" class="px-2 py-0.5 rounded-full text-[11px] font-extrabold">🔵 中等人流</span>
+                </div>
+                <div class="flex items-center justify-between">
+                    <span class="text-slate-500">預計每日客源：<strong id="modal-est-pax" class="text-emerald-600">68,000 人次</strong></span>
+                    <span class="text-slate-500">興建造價：<strong id="modal-build-cost" class="text-amber-600">HK$ 42.0M</strong></span>
+                </div>
+                <div id="modal-vip-discount-tip" class="hidden text-[11px] text-amber-600 font-bold"></div>
+                <div id="modal-tunnel-warn" class="hidden text-[11px] text-sky-700 bg-sky-50 border border-sky-200 rounded-xl px-2.5 py-1 mt-0.5">
+                    🌊 包含跨海／長距離鑽挖隧道段，已計入隧道工程成本
+                </div>
+            </div>
+
+            <div>
+                <label class="text-xs font-extrabold text-slate-700 block mb-1.5">📍 附近真實建築／街道／屋苑建議站名：</label>
+                <div id="landmark-suggestions" class="flex flex-wrap gap-1.5"></div>
+            </div>
+
+            <div>
+                <label class="text-xs font-extrabold text-slate-700 block mb-1">✏️ 或自行輸入任何站名：</label>
+                <input id="custom-station-input" type="text" maxlength="12" placeholder="輸入車站名稱（如：荃灣路 / 綠楊新邨）"
+                    class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 focus:border-slate-900 focus:outline-none text-sm font-bold text-slate-900">
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 pt-1">
+                <button id="cancel-build-btn" class="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer">取消</button>
+                <button id="confirm-build-btn" class="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md cursor-pointer">
+                    🔨 動工興建此站
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 彈窗 C：點擊現有車站管理（轉乘接駁 / 改站名 / 拆站） -->
+    <div id="station-action-modal" class="hidden fixed inset-0 z-[1300] pointer-events-auto bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="w-full max-w-sm bg-white border border-slate-200 rounded-3xl p-5 shadow-2xl text-slate-900 flex flex-col gap-3">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+                <h3 id="st-act-title" class="text-base font-black">車站管理</h3>
+                <button id="close-st-act-modal" class="w-7 h-7 rounded-full bg-slate-100 text-slate-600 text-xs font-bold cursor-pointer">✕</button>
+            </div>
+            <p id="st-act-desc" class="text-xs text-slate-600"></p>
+            <button id="st-act-interchange-btn" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs cursor-pointer">
+                🔄 將此站接入當前鐵路作「轉乘站」
+            </button>
+            <div class="flex gap-1.5">
+                <input id="st-act-rename-input" type="text" maxlength="12" class="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold">
+                <button id="st-act-rename-btn" class="px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer">改站名</button>
+            </div>
+            <button id="st-act-delete-btn" class="w-full py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 font-bold text-xs cursor-pointer">
+                🗑️ 拆除此車站（退回 80% 造價）
+            </button>
+        </div>
+    </div>
+
+    <!-- 通用抽屜面板（區域解鎖 / 票價與車隊 / 調色工坊 / VIP與商城） -->
+    <div id="drawer-backdrop" class="hidden fixed inset-0 z-[1200] pointer-events-auto bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div class="w-full max-w-2xl bg-slate-900 border-t sm:border border-slate-700 rounded-t-3xl sm:rounded-3xl max-h-[84vh] flex flex-col overflow-hidden text-white shadow-2xl">
+            <div class="px-4 py-3 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between shrink-0">
+                <h2 id="drawer-title" class="text-sm sm:text-base font-black text-amber-400">面板</h2>
+                <button id="close-drawer-btn" class="px-3 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 cursor-pointer">✕ 關閉</button>
+            </div>
+            <div id="drawer-body" class="p-4 overflow-y-auto flex-1 flex flex-col gap-3"></div>
+        </div>
+    </div>
+
+    <!-- Google Play 收銀台彈窗 -->
+    <div id="gplay-billing-sheet" class="hidden fixed inset-0 z-[1400] pointer-events-auto bg-
