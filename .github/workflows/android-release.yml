@@ -1,0 +1,312 @@
+name: Build HK Metro Tycoon Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Android SDK 35 and Gradle 8.7
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKM=$(find "$SDK_ROOT" -name sdkmanager | head -n 1)
+          (yes | "$SDKM" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1) || true
+          "$SDKM" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0"
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.7-bin.zip -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp/
+
+      - name: Generate Native Billing Project and Close Sandbox
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, struct, subprocess, zlib
+
+          ws = os.environ["GITHUB_WORKSPACE"]
+          sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+          ver_code = int(os.environ.get("BUILD_NUMBER", "1")) + 10
+          base = "/tmp/metro-app"
+
+          os.makedirs(f"{base}/app/src/main/java/com/hkmetro/tycoon", exist_ok=True)
+          os.makedirs(f"{base}/app/src/main/assets", exist_ok=True)
+          os.makedirs(f"{base}/app/src/main/res/mipmap-xxhdpi", exist_ok=True)
+
+          def write_lines(path, lines):
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write("\n".join(lines) + "\n")
+
+          write_lines(f"{base}/local.properties", [f"sdk.dir={sdk}"])
+          write_lines(f"{base}/gradle.properties", [
+              "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8",
+              "android.useAndroidX=true"
+          ])
+          write_lines(f"{base}/settings.gradle", [
+              "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }",
+              "dependencyResolutionManagement {",
+              "    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)",
+              "    repositories { google(); mavenCentral() }",
+              "}",
+              "rootProject.name = 'HKMetroTycoon'",
+              "include ':app'"
+          ])
+          write_lines(f"{base}/build.gradle", [
+              "plugins { id 'com.android.application' version '8.5.2' apply false }"
+          ])
+          write_lines(f"{base}/app/build.gradle", [
+              "plugins { id 'com.android.application' }",
+              "android {",
+              "    namespace 'com.hkmetro.tycoon'",
+              "    compileSdk 35",
+              "    defaultConfig {",
+              "        applicationId 'com.hkmetro.tycoon'",
+              "        minSdk 24",
+              "        targetSdk 35",
+              f"        versionCode {ver_code}",
+              f"        versionName '1.0.{ver_code}'",
+              "    }",
+              "    signingConfigs {",
+              "        release {",
+              "            storeFile file('../release-key.keystore')",
+              "            storePassword 'hkmetro2026'",
+              "            keyAlias 'hkmetro'",
+              "            keyPassword 'hkmetro2026'",
+              "            v1SigningEnabled true",
+              "            v2SigningEnabled true",
+              "        }",
+              "    }",
+              "    buildTypes {",
+              "        release {",
+              "            signingConfig signingConfigs.release",
+              "            minifyEnabled false",
+              "            shrinkResources false",
+              "        }",
+              "    }",
+              "    compileOptions {",
+              "        sourceCompatibility JavaVersion.VERSION_17",
+              "        targetCompatibility JavaVersion.VERSION_17",
+              "    }",
+              "}",
+              "dependencies {",
+              "    implementation 'com.android.billingclient:billing:7.0.0'",
+              "}"
+          ])
+
+          write_lines(f"{base}/app/src/main/AndroidManifest.xml", [
+              '<?xml version="1.0" encoding="utf-8"?>',
+              '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+              '    <uses-permission android:name="android.permission.INTERNET" />',
+              '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+              '    <uses-permission android:name="com.android.vending.BILLING" />',
+              '    <application',
+              '        android:allowBackup="true"',
+              '        android:icon="@mipmap/ic_launcher"',
+              '        android:roundIcon="@mipmap/ic_launcher_round"',
+              '        android:label="\u9999\u6c5f\u5730\u9435\u5927\u4ea8"',
+              '        android:usesCleartextTraffic="true"',
+              '        android:hardwareAccelerated="true"',
+              '        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">',
+              '        <activity',
+              '            android:name=".MainActivity"',
+              '            android:exported="true"',
+              '            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">',
+              '            <intent-filter>',
+              '                <action android:name="android.intent.action.MAIN" />',
+              '                <category android:name="android.intent.category.LAUNCHER" />',
+              '            </intent-filter>',
+              '        </activity>',
+              '    </application>',
+              '</manifest>'
+          ])
+
+          write_lines(f"{base}/app/src/main/java/com/hkmetro/tycoon/MainActivity.java", [
+              "package com.hkmetro.tycoon;",
+              "import android.app.Activity;",
+              "import android.graphics.Color;",
+              "import android.net.Uri;",
+              "import android.os.Bundle;",
+              "import android.view.ViewGroup;",
+              "import android.view.Window;",
+              "import android.view.WindowManager;",
+              "import android.webkit.JavascriptInterface;",
+              "import android.webkit.WebResourceRequest;",
+              "import android.webkit.WebResourceResponse;",
+              "import android.webkit.WebSettings;",
+              "import android.webkit.WebView;",
+              "import android.webkit.WebViewClient;",
+              "import android.widget.FrameLayout;",
+              "import com.android.billingclient.api.BillingClient;",
+              "import com.android.billingclient.api.BillingClientStateListener;",
+              "import com.android.billingclient.api.BillingFlowParams;",
+              "import com.android.billingclient.api.BillingResult;",
+              "import com.android.billingclient.api.ConsumeParams;",
+              "import com.android.billingclient.api.ConsumeResponseListener;",
+              "import com.android.billingclient.api.PendingPurchasesParams;",
+              "import com.android.billingclient.api.ProductDetails;",
+              "import com.android.billingclient.api.ProductDetailsResponseListener;",
+              "import com.android.billingclient.api.Purchase;",
+              "import com.android.billingclient.api.PurchasesUpdatedListener;",
+              "import com.android.billingclient.api.QueryProductDetailsParams;",
+              "import java.io.ByteArrayInputStream;",
+              "import java.io.InputStream;",
+              "import java.util.Collections;",
+              "import java.util.HashMap;",
+              "import java.util.List;",
+              "import java.util.Map;",
+              "public class MainActivity extends Activity implements PurchasesUpdatedListener {",
+              "    private WebView webView;",
+              "    private BillingClient billingClient;",
+              "    @Override",
+              "    protected void onCreate(Bundle savedInstanceState) {",
+              "        super.onCreate(savedInstanceState);",
+              "        requestWindowFeature(Window.FEATURE_NO_TITLE);",
+              "        Window w = getWindow();",
+              "        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);",
+              "        w.setStatusBarColor(Color.parseColor(\"#0f172a\"));",
+              "        w.setNavigationBarColor(Color.parseColor(\"#0f172a\"));",
+              "        FrameLayout root = new FrameLayout(this);",
+              "        root.setFitsSystemWindows(true);",
+              "        webView = new WebView(this);",
+              "        root.addView(webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));",
+              "        setContentView(root);",
+              "        WebSettings s = webView.getSettings();",
+              "        s.setJavaScriptEnabled(true);",
+              "        s.setDomStorageEnabled(true);",
+              "        s.setLoadsImagesAutomatically(true);",
+              "        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);",
+              "        webView.setWebViewClient(new WebViewClient() {",
+              "            @Override",
+              "            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {",
+              "                Uri u = req.getUrl();",
+              "                if (u != null && \"appassets.local\".equalsIgnoreCase(u.getHost())) {",
+              "                    Map<String, String> h = new HashMap<>();",
+              "                    h.put(\"Access-Control-Allow-Origin\", \"*\");",
+              "                    try {",
+              "                        InputStream is = getAssets().open(\"index.html\");",
+              "                        return new WebResourceResponse(\"text/html\", \"UTF-8\", 200, \"OK\", h, is);",
+              "                    } catch (Exception e) {",
+              "                        return new WebResourceResponse(\"text/plain\", \"UTF-8\", 404, \"Not Found\", h, new ByteArrayInputStream(new byte[0]));",
+              "                    }",
+              "                }",
+              "                return super.shouldInterceptRequest(view, req);",
+              "            }",
+              "        });",
+              "        webView.addJavascriptInterface(new BillingBridge(), \"AndroidBilling\");",
+              "        PendingPurchasesParams ppp = PendingPurchasesParams.newBuilder().enableOneTimeProducts().build();",
+              "        billingClient = BillingClient.newBuilder(this).setListener(this).enablePendingPurchases(ppp).build();",
+              "        connectBilling();",
+              "        webView.loadUrl(\"https://appassets.local/index.html\");",
+              "    }",
+              "    private void connectBilling() {",
+              "        billingClient.startConnection(new BillingClientStateListener() {",
+              "            @Override public void onBillingSetupFinished(BillingResult br) {}",
+              "            @Override public void onBillingServiceDisconnected() {}",
+              "        });",
+              "    }",
+              "    public class BillingBridge {",
+              "        @JavascriptInterface",
+              "        public void purchase(final String sku) {",
+              "            runOnUiThread(new Runnable() {",
+              "                @Override public void run() {",
+              "                    if (!billingClient.isReady()) { connectBilling(); return; }",
+              "                    QueryProductDetailsParams.Product prod = QueryProductDetailsParams.Product.newBuilder()",
+              "                        .setProductId(sku).setProductType(BillingClient.ProductType.INAPP).build();",
+              "                    QueryProductDetailsParams params = QueryProductDetailsParams.newBuilder()",
+              "                        .setProductList(Collections.singletonList(prod)).build();",
+              "                    billingClient.queryProductDetailsAsync(params, new ProductDetailsResponseListener() {",
+              "                        @Override public void onProductDetailsResponse(BillingResult br, List<ProductDetails> list) {",
+              "                            if (br.getResponseCode() == BillingClient.BillingResponseCode.OK && list != null && !list.isEmpty()) {",
+              "                                BillingFlowParams.ProductDetailsParams pdp = BillingFlowParams.ProductDetailsParams.newBuilder()",
+              "                                    .setProductDetails(list.get(0)).build();",
+              "                                BillingFlowParams flow = BillingFlowParams.newBuilder()",
+              "                                    .setProductDetailsParamsList(Collections.singletonList(pdp)).build();",
+              "                                billingClient.launchBillingFlow(MainActivity.this, flow);",
+              "                            }",
+              "                        }",
+              "                    });",
+              "                }",
+              "            });",
+              "        }",
+              "    }",
+              "    @Override",
+              "    public void onPurchasesUpdated(BillingResult br, List<Purchase> purchases) {",
+              "        if (br.getResponseCode() == BillingClient.BillingResponseCode.OK && purchases != null) {",
+              "            for (final Purchase pur : purchases) {",
+              "                if (pur.getPurchaseState() == Purchase.PurchaseState.PURCHASED) {",
+              "                    final String sku = pur.getProducts().get(0);",
+              "                    ConsumeParams cp = ConsumeParams.newBuilder().setPurchaseToken(pur.getPurchaseToken()).build();",
+              "                    billingClient.consumeAsync(cp, new ConsumeResponseListener() {",
+              "                        @Override public void onConsumeResponse(BillingResult res, String token) {",
+              "                            runOnUiThread(new Runnable() {",
+              "                                @Override public void run() {",
+              "                                    webView.evaluateJavascript(\"window.onGooglePlayPurchaseSuccess('\" + sku + \"')\", null);",
+              "                                }",
+              "                            });",
+              "                        }",
+              "                    });",
+              "                }",
+              "            }",
+              "        }",
+              "    }",
+              "}"
+          ])
+
+          src_html = os.path.join(ws, "index.html")
+          if os.path.isfile(src_html):
+              html_txt = open(src_html, "r", encoding="utf-8").read()
+              html_txt = html_txt.replace("const SANDBOX_MODE = true;", "const SANDBOX_MODE = false;")
+              open(f"{base}/app/src/main/assets/index.html", "w", encoding="utf-8").write(html_txt)
+
+          def make_png(w, h):
+              raw = b"".join(b"\x00" + b"\x0f\x17\x2a\xff" * w for _ in range(h))
+              def chunk(tag, data):
+                  return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+          icon_bytes = None
+          ic_path = os.path.join(ws, "icon-512.png")
+          if os.path.isfile(ic_path):
+              try:
+                  subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", ic_path, "-vf", "scale=192:192", "/tmp/ic.png"], check=True)
+                  icon_bytes = open("/tmp/ic.png", "rb").read()
+              except Exception:
+                  icon_bytes = open(ic_path, "rb").read()
+          if not icon_bytes:
+              icon_bytes = make_png(192, 192)
+          for t in ["ic_launcher.png", "ic_launcher_round.png"]:
+              open(f"{base}/app/src/main/res/mipmap-xxhdpi/{t}", "wb").write(icon_bytes)
+          PYEOF
+
+      - name: Compile Signed APK and Google Play AAB
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/release-key.keystore" ]; then
+            cp "$GITHUB_WORKSPACE/release-key.keystore" /tmp/metro-app/release-key.keystore
+          else
+            keytool -genkeypair -v -keystore /tmp/metro-app/release-key.keystore -alias hkmetro -keyalg RSA -keysize 2048 -validity 10000 -storepass hkmetro2026 -keypass hkmetro2026 -dname "CN=HK Metro Tycoon, OU=Game, O=Indie, L=Hong Kong, ST=Hong Kong, C=HK"
+          fi
+          cd /tmp/metro-app
+          /tmp/gradle-8.7/bin/gradle assembleRelease bundleRelease --no-daemon
+          mkdir -p /tmp/out
+          cp $(find app/build/outputs/apk/release -name "*.apk" | head -n 1) /tmp/out/HK-Metro-Tycoon.apk
+          cp $(find app/build/outputs/bundle/release -name "*.aab" | head -n 1) /tmp/out/HK-Metro-Tycoon-GooglePlay.aab
+          cp release-key.keystore /tmp/out/release-key.keystore
+
+      - name: Upload Release Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: HK-Metro-Tycoon-Release
+          path: /tmp/out/
+          retention-days: 90
